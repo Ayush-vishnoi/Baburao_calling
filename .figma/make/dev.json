@@ -1,0 +1,4 @@
+{
+  "installOn": ["ai-sales-calling-agent/requirements.txt"],
+  "restartOn": ["ai-sales-calling-agent/main.py"]
+}

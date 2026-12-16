@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../../ai-sales-calling-agent"
+python3 -m venv .venv
+exec .venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt
