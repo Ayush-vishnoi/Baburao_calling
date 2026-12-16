@@ -10,9 +10,15 @@ DB or telephony.
 
 from __future__ import annotations
 
+import math
 import os
+from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessageChunk, BaseMessage
 from langchain_openai import ChatOpenAI
 
 try:
@@ -25,70 +31,74 @@ class LLMConfigError(ValueError):
     """Raised when required LLM configuration is missing or invalid."""
 
 
-# --- Configuration ---
-_API_KEY: str | None = None
-_BASE_URL: str | None = None
-_MODEL: str | None = None
-
-# Locate the project root: walk up from this module looking for .gitignore
-# (which is a root-level file), then the sibling .env.
-_PROJECT_ROOT: str | None = None
-for _dir in (
-    os.path.dirname(os.path.abspath(__file__)),
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-):
-    if os.path.isfile(os.path.join(_dir, ".gitignore")):
-        _PROJECT_ROOT = _dir
-        break
+_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
-def read_config() -> None:
-    """Read LLM configuration from environment variables only."""
-    global _API_KEY, _BASE_URL, _MODEL
-    _API_KEY = os.getenv("LLM_API_KEY")
-    _BASE_URL = os.getenv("LLM_BASE_URL")
-    _MODEL = os.getenv("LLM_MODEL")
+@dataclass(frozen=True)
+class LLMSettings:
+    api_key: str = field(repr=False)
+    base_url: str = field(repr=False)
+    model: str
+    temperature: float
+    timeout: float
+    max_retries: int
+
+
+def _number(name, default, parse, valid):
+    try:
+        value = parse(os.getenv(name, default))
+        if valid(value):
+            return value
+    except ValueError:
+        pass
+    raise LLMConfigError(f"Invalid value for {name}.")
+
+
+def read_config() -> LLMSettings:
+    """Validate a fresh environment snapshot without echoing sensitive values."""
+    names = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL")
+    values = [os.getenv(name, "").strip() for name in names]
+    missing = [name for name, value in zip(names, values) if not value]
+    if missing:
+        raise LLMConfigError(f"Missing LLM configuration: {', '.join(missing)}.")
+    key, url, model = values
+    try:
+        parsed = urlsplit(url)
+        valid_url = (
+            parsed.scheme in {"http", "https"} and parsed.hostname
+            and parsed.username is None and parsed.password is None
+            and not parsed.query and not parsed.fragment
+            and not parsed.path.rstrip("/").endswith("/chat/completions")
+        )
+        _ = parsed.port
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise LLMConfigError("LLM_BASE_URL must be an HTTP(S) API base URL without embedded credentials.")
+    return LLMSettings(
+        key, url, model,
+        _number("LLM_TEMPERATURE", "0.7", float, lambda v: 0 <= v <= 2),
+        _number("LLM_TIMEOUT_SECONDS", "30", float, lambda v: math.isfinite(v) and v > 0),
+        _number("LLM_MAX_RETRIES", "2", int, lambda v: v >= 0),
+    )
 
 
 def load_config() -> None:
-    """Load .env from the project root (if present), then read configuration."""
-    if load_dotenv is None or _PROJECT_ROOT is None:
-        read_config()
-        return
-    env_path = os.path.join(_PROJECT_ROOT, ".env")
-    if os.path.isfile(env_path):
-        load_dotenv(dotenv_path=env_path)
-    read_config()
+    """Load optional local defaults without overriding the process environment."""
+    if load_dotenv is not None:
+        load_dotenv(_ENV_FILE, override=False)
 
 
 def ensure_config() -> None:
-    """Validate required LLM configuration and raise LLMConfigError."""
-    if not _API_KEY:
-        msg = (
-            "Environment variable LLM_API_KEY is missing or empty. "
-            "Set it in your .env file."
-        )
-        raise LLMConfigError(msg)
-    if not _BASE_URL:
-        msg = (
-            "Environment variable LLM_BASE_URL is missing or empty. "
-            "Set it in your .env file."
-        )
-        raise LLMConfigError(msg)
-    if not _MODEL:
-        msg = (
-            "Environment variable LLM_MODEL is missing or empty. "
-            "Set it in your .env file."
-        )
-        raise LLMConfigError(msg)
+    """Validate the active settings without making a provider request."""
+    read_config()
 
 
-def create_chat_model(temperature: float = 0.7) -> ChatOpenAI:
+def create_chat_model(temperature: float | None = None) -> ChatOpenAI:
     """Create the ChatOpenAI client configured for the gateway.
 
     Args:
-        temperature: Controls response randomness (0.0-1.0).
+        temperature: Overrides the configured default response randomness.
 
     Returns:
         A configured langchain_openai.ChatOpenAI instance.
@@ -96,16 +106,18 @@ def create_chat_model(temperature: float = 0.7) -> ChatOpenAI:
     Raises:
         LLMConfigError: If required environment variables are missing.
     """
-    ensure_config()
+    settings = read_config()
     return ChatOpenAI(
-        api_key=_API_KEY,
-        base_url=_BASE_URL,
-        model=_MODEL,
-        temperature=temperature,
+        api_key=settings.api_key,
+        base_url=settings.base_url,
+        model=settings.model,
+        temperature=settings.temperature if temperature is None else temperature,
+        timeout=settings.timeout,
+        max_retries=settings.max_retries,
     )
 
 
-def chat(messages, temperature=0.7):
+def chat(messages: Sequence[BaseMessage], temperature: float | None = None):
     """Send messages to the model and return the raw completion.
 
     Args:
@@ -116,4 +128,20 @@ def chat(messages, temperature=0.7):
     Returns:
         The model's response as a string.
     """
-    return create_chat_model(temperature=temperature).invoke(messages).content
+    return create_chat_model(temperature=temperature).invoke(list(messages)).content
+
+
+async def achat(messages: Sequence[BaseMessage], temperature: float | None = None):
+    """Return raw completion content using LangChain's async transport."""
+    model = create_chat_model(temperature=temperature)
+    return (await model.ainvoke(list(messages))).content
+
+
+async def astream_chat(
+    messages: Sequence[BaseMessage], temperature: float | None = None,
+) -> AsyncIterator[AIMessageChunk]:
+    """Yield raw model deltas internally, never directly to TTS."""
+    model = create_chat_model(temperature=temperature)
+    async with aclosing(model.astream(list(messages))) as stream:
+        async for chunk in stream:
+            yield chunk

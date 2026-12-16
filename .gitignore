@@ -19,3 +19,10 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# macOS metadata and local credentials.
+.DS_Store
+Icon?
+__MACOSX/
+*.pem
+*.key

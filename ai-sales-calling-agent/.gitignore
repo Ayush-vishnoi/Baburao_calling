@@ -16,6 +16,7 @@ dist/
 
 # Virtual environments
 .venv/
+.venv-make/
 venv/
 env/
 ENV/
@@ -48,3 +49,4 @@ knowledge/*.pdf.tmp
 *.wav
 *.mp3
 recordings/
+/transcripts/

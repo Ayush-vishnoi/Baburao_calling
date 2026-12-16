@@ -8,6 +8,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from langchain_core.tools import StructuredTool
@@ -18,6 +19,7 @@ from app.agent.qualification import generate_lead_summary as _generate_lead_summ
 
 
 DEFAULT_LEADS_FILE = Path(__file__).resolve().parents[2] / "data" / "leads.json"
+_WRITE_LOCK = Lock()
 
 
 def _now() -> str:
@@ -116,6 +118,17 @@ def save_lead(
         return _error("The conversation ID is invalid; the lead was not saved.")
 
     path = Path(file_path if file_path is not None else data_path)
+    # Atomic replacement alone cannot prevent concurrent read-modify-write losses.
+    with _WRITE_LOCK:
+        return _upsert(path, validated, lead_id, conversation_id)
+
+
+def _upsert(
+    path: Path,
+    validated: LeadQualification,
+    lead_id: str | None,
+    conversation_id: str | None,
+) -> dict[str, Any]:
     records, load_error = _load_records(path)
     if load_error:
         return _error(load_error)

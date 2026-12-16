@@ -1,18 +1,14 @@
-# AI Sales Calling Agent
+# Codenstack VoiceAI
 
-A voice-driven AI sales agent that calls leads, qualifies them through natural
-conversation, answers product questions from your own knowledge base (RAG), and
-books meetings — all backed by a FastAPI service.
+This repository currently provides a text-based sales qualification agent,
+validated lead extraction and scoring, deterministic summaries, and local JSON
+persistence. FastAPI serves health and API documentation; it does not expose a
+chat, call, or ingestion endpoint. Step 5A adds an async, session-isolated
+boundary for a future Codenstack business receptionist voice worker. LiveKit,
+Sarvam, telephony, RAG, PostgreSQL, and the frontend are not wired.
 
-## Features
-
-- **Conversational agent** — LLM-driven dialogue with objection handling and call goals
-- **Voice pipeline** — speech-to-text and text-to-speech for real-time phone calls
-- **Telephony integration** — outbound/inbound call handling (Twilio-ready)
-- **RAG knowledge base** — answers grounded in your product, pricing and FAQ documents
-- **Tools** — CRM lookup, lead capture, meeting booking, call summarisation
-- **Persistence** — call transcripts, lead records and outcomes in SQL
-- **REST API** — trigger calls, inspect transcripts, and ingest documents
+See the [Step 5A audit and Step 5B handoff](STEP_5A.md) for compatibility and
+outstanding work.
 
 ## Project structure
 
@@ -43,7 +39,7 @@ ai-sales-calling-agent/
 ```bash
 cd ai-sales-calling-agent
 
-python3 -m venv .venv
+python3.12 -m venv .venv       # use a new venv if migrating from Python 3.11
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
 pip install -r requirements.txt
@@ -88,17 +84,20 @@ save invalid data.
 
 ## Configuration
 
-All settings are read from `.env`. See [`.env.example`](.env.example) for the
-full list, including:
+Set `LLM_BASE_URL` (the API base, not `/chat/completions`), `LLM_MODEL`, and
+`LLM_API_KEY` for any chat provider that implements OpenAI-compatible Chat
+Completions. Optional settings are `LLM_TEMPERATURE`, `LLM_TIMEOUT_SECONDS`,
+and `LLM_MAX_RETRIES`. Environment values take precedence over the local
+`.env` file. FastAPI health and docs require none of these values. The
+LiveKit and Sarvam entries in [`.env.example`](.env.example) are placeholders
+for Step 5B, not active configuration.
 
-| Variable | Purpose |
-| --- | --- |
-| `OPENAI_API_KEY` | LLM + embeddings provider |
-| `DEEPGRAM_API_KEY` | Speech-to-text / text-to-speech |
-| `TWILIO_*` | Telephony credentials and caller number |
-| `DATABASE_URL` | SQLAlchemy connection string |
-| `KNOWLEDGE_DIR` | Folder indexed into the vector store |
-| `CHROMA_PERSIST_DIR` | Vector store persistence path |
+`app.agent.llm.chat` remains synchronous; `achat` uses async invocation and
+`astream_chat` exposes **internal** provider deltas. A voice adapter should
+create one `VoiceSession` per conversation, consume `stream_reply` for approved
+speech only, and call `finalize` separately for private lead processing. The
+reply is buffered and checked as a whole; this does not provide token-to-audio
+streaming.
 
 ## Adding knowledge
 

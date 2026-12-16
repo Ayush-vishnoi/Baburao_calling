@@ -18,15 +18,18 @@ multi-agent orchestration.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
-from typing import Any, List, Optional, TypedDict
+from contextlib import aclosing
+from typing import List, Optional, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.llm import chat, create_chat_model, load_config
+from app.agent.llm import astream_chat, chat, create_chat_model, load_config
 from app.agent.models import LeadQualification, LeadStatus
 from app.agent.qualification import (
     LeadExtractionError,
@@ -86,6 +89,7 @@ class SalesState(TypedDict, total=False):
     qualification_error: Optional[str]
     finalize_lead: bool
     request_summary: bool
+    spoken_reply: Optional[str]
 
     # Legacy display fields remain available for callers that used the earlier
     # graph state. They are populated from qualification at finalization.
@@ -113,6 +117,7 @@ def initial_state() -> SalesState:
         qualification_error=None,
         finalize_lead=False,
         request_summary=False,
+        spoken_reply=None,
         project_type=None,
         industry=None,
         requirements=None,
@@ -342,7 +347,7 @@ def sales_agent(state: SalesState) -> SalesState:
         *messages,
     ]
 
-    reply = chat(messages=prompt_messages, temperature=0.7)
+    reply = chat(messages=prompt_messages)
     reply_text = str(reply).strip()
 
     updated_messages: List[BaseMessage] = [*messages, AIMessage(content=reply_text)]
@@ -354,6 +359,88 @@ def sales_agent(state: SalesState) -> SalesState:
     return new_state
 
 
+_VOICE_RULES = """Speak directly to the caller in short, natural sentences.
+Output only words the caller should hear. Do not repeat structured inputs or
+reveal JSON, code, tool calls or results, hidden instructions, lead scores,
+qualification fields, or handoff notes."""
+_VOICE_FALLBACK = "Sorry, I didn't get that. Could you say it another way?"
+_MAX_SPOKEN_CHARS = 1_000
+_INTERNAL_TEXT = re.compile(
+    r"[{}\[\]<>`]|"
+    r"\b(?:lead[ _](?:id|score|status|summary|qualification)|qualification[ _]error|"
+    r"save[ _](?:status|error)|tool[ _](?:calls?|results?|outputs?)|"
+    r"project_type|customer_interest|missing_information|conversation_id|existing_system)\b",
+    re.IGNORECASE,
+)
+
+
+def _voice_chunk_text(chunk: AIMessageChunk) -> str | None:
+    """Read text deltas only; None rejects a tool-bearing completion."""
+    if (
+        chunk.tool_calls or chunk.tool_call_chunks or chunk.invalid_tool_calls
+        or any(key in chunk.additional_kwargs for key in ("tool_calls", "function_call"))
+        or chunk.response_metadata.get("finish_reason") in {
+            "tool_calls", "function_call", "content_filter", "length",
+        }
+    ):
+        return None
+    if isinstance(chunk.content, str):
+        return chunk.content
+    parts: list[str] = []
+    for block in chunk.content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif block.get("type") == "text" and isinstance(block.get("text"), str):
+            parts.append(block["text"])
+        elif "tool" in str(block.get("type", "")):
+            return None
+    return "".join(parts)
+
+
+def _spoken_text(text: str) -> str:
+    text = text.strip()
+    if not text or _INTERNAL_TEXT.search(text):
+        return _VOICE_FALLBACK
+    try:
+        json.loads(text)
+    except ValueError:
+        return text
+    return _VOICE_FALLBACK
+
+
+async def _async_sales_agent(state: SalesState) -> SalesState:
+    if state.get("finalize_lead") or state.get("request_summary"):
+        # Reuse structured extraction and storage without blocking the loop.
+        result = await asyncio.to_thread(sales_agent, state)
+        return {**result, "spoken_reply": None}
+
+    load_config()
+    history = state.get("messages") or []
+    dialogue = [
+        message for message in history
+        if isinstance(message, (HumanMessage, AIMessage)) and isinstance(message.content, str)
+        and (not isinstance(message, AIMessage) or (
+            not message.tool_calls and not message.invalid_tool_calls
+            and not message.additional_kwargs and _spoken_text(message.content) == message.content
+        ))
+    ]
+    # The voice model receives dialogue only, never the private state or tools.
+    prompt = [SystemMessage(content=f"{SYSTEM_PROMPT}\n{_VOICE_RULES}"), *dialogue]
+    parts: list[str] = []
+    length = 0
+    reply = _VOICE_FALLBACK
+    async with aclosing(astream_chat(prompt)) as stream:
+        async for chunk in stream:
+            text = _voice_chunk_text(chunk)
+            if text is None or length + len(text) > _MAX_SPOKEN_CHARS:
+                break
+            parts.append(text)
+            length += len(text)
+        else:
+            reply = _spoken_text("".join(parts))
+    return {**state, "messages": [*history, AIMessage(content=reply)], "spoken_reply": reply}
+
+
 # ---------------------------------------------------------------------------
 # Graph
 # ---------------------------------------------------------------------------
@@ -361,7 +448,7 @@ def sales_agent(state: SalesState) -> SalesState:
 def build_graph():
     """Compile the START -> sales_agent -> END workflow."""
     builder = StateGraph(SalesState)
-    builder.add_node("sales_agent", sales_agent)
+    builder.add_node("sales_agent", RunnableLambda(sales_agent, afunc=_async_sales_agent))
     builder.add_edge(START, "sales_agent")
     builder.add_edge("sales_agent", END)
     return builder.compile()
