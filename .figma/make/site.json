@@ -1,0 +1,10 @@
+{
+  "description": "Serves the repository’s chosen app and assets at the root URL, giving users access to its existing functionality while preserving setup stability.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
