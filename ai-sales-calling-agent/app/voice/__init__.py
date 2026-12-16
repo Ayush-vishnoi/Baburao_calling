@@ -1,1 +1,1 @@
-"""Voice pipeline: speech-to-text, text-to-speech and telephony integration."""
+"""LiveKit WebRTC receptionist with Sarvam speech services."""

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../../ai-sales-calling-agent"
-# A separate venv avoids retaining Python 3.11 symlinks from earlier previews.
-python3 -m venv .venv-make
-exec .venv-make/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+# Keep the pre-LiveKit dependency set out of the new environment.
+python3 -m venv .venv-make/voice
+exec .venv-make/voice/bin/python -m pip install --disable-pip-version-check -r requirements.txt

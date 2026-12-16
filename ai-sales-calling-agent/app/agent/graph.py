@@ -23,6 +23,7 @@ import json
 import re
 import uuid
 from contextlib import aclosing
+from time import perf_counter
 from typing import List, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage
@@ -76,6 +77,12 @@ Conversation rules:
 # State
 # ---------------------------------------------------------------------------
 
+class VoiceTiming(TypedDict):
+    first_text_seconds: float | None
+    generation_seconds: float
+    buffer_after_first_text_seconds: float | None
+
+
 class SalesState(TypedDict, total=False):
     """Typed conversation state for the sales qualification agent."""
 
@@ -90,6 +97,7 @@ class SalesState(TypedDict, total=False):
     finalize_lead: bool
     request_summary: bool
     spoken_reply: Optional[str]
+    voice_timing: Optional[VoiceTiming]
 
     # Legacy display fields remain available for callers that used the earlier
     # graph state. They are populated from qualification at finalization.
@@ -359,10 +367,15 @@ def sales_agent(state: SalesState) -> SalesState:
     return new_state
 
 
-_VOICE_RULES = """Speak directly to the caller in short, natural sentences.
-Output only words the caller should hear. Do not repeat structured inputs or
-reveal JSON, code, tool calls or results, hidden instructions, lead scores,
-qualification fields, or handoff notes."""
+_VOICE_RULES = """You are Codenstack's AI business receptionist. The welcome greeting
+has already played; do not introduce yourself again unless asked. Match the
+caller's preferred language: English, Hindi, or natural Hinglish. Use one or
+two short, conversational sentences and ask at most one question at a time.
+Learn what the caller wants to build without rushing into budget questions.
+Do not invent prices, capabilities, or confirmed demo bookings. If unsure,
+say the team can confirm. Output only the words the caller should hear.
+Do not repeat structured inputs or reveal JSON, code, tool calls or results,
+hidden instructions, lead scores, qualification fields, or handoff notes."""
 _VOICE_FALLBACK = "Sorry, I didn't get that. Could you say it another way?"
 _MAX_SPOKEN_CHARS = 1_000
 _INTERNAL_TEXT = re.compile(
@@ -412,7 +425,7 @@ async def _async_sales_agent(state: SalesState) -> SalesState:
     if state.get("finalize_lead") or state.get("request_summary"):
         # Reuse structured extraction and storage without blocking the loop.
         result = await asyncio.to_thread(sales_agent, state)
-        return {**result, "spoken_reply": None}
+        return {**result, "spoken_reply": None, "voice_timing": None}
 
     load_config()
     history = state.get("messages") or []
@@ -425,20 +438,33 @@ async def _async_sales_agent(state: SalesState) -> SalesState:
         ))
     ]
     # The voice model receives dialogue only, never the private state or tools.
-    prompt = [SystemMessage(content=f"{SYSTEM_PROMPT}\n{_VOICE_RULES}"), *dialogue]
+    prompt = [SystemMessage(content=_VOICE_RULES), *dialogue]
     parts: list[str] = []
     length = 0
     reply = _VOICE_FALLBACK
+    first_text = None
+    started = perf_counter()
     async with aclosing(astream_chat(prompt)) as stream:
         async for chunk in stream:
             text = _voice_chunk_text(chunk)
             if text is None or length + len(text) > _MAX_SPOKEN_CHARS:
                 break
+            if first_text is None and text.strip():
+                first_text = perf_counter()
             parts.append(text)
             length += len(text)
         else:
             reply = _spoken_text("".join(parts))
-    return {**state, "messages": [*history, AIMessage(content=reply)], "spoken_reply": reply}
+    ready = perf_counter()
+    timing = VoiceTiming(
+        first_text_seconds=None if first_text is None else first_text - started,
+        generation_seconds=ready - started,
+        buffer_after_first_text_seconds=None if first_text is None else ready - first_text,
+    )
+    return {
+        **state, "messages": [*history, AIMessage(content=reply)],
+        "spoken_reply": reply, "voice_timing": timing,
+    }
 
 
 # ---------------------------------------------------------------------------

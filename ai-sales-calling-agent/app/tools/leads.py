@@ -8,9 +8,9 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
 from typing import Any
 
+from filelock import FileLock, Timeout
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ConfigDict
 
@@ -19,7 +19,6 @@ from app.agent.qualification import generate_lead_summary as _generate_lead_summ
 
 
 DEFAULT_LEADS_FILE = Path(__file__).resolve().parents[2] / "data" / "leads.json"
-_WRITE_LOCK = Lock()
 
 
 def _now() -> str:
@@ -117,10 +116,15 @@ def save_lead(
     ):
         return _error("The conversation ID is invalid; the lead was not saved.")
 
-    path = Path(file_path if file_path is not None else data_path)
-    # Atomic replacement alone cannot prevent concurrent read-modify-write losses.
-    with _WRITE_LOCK:
-        return _upsert(path, validated, lead_id, conversation_id)
+    try:
+        path = Path(file_path if file_path is not None else data_path).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # LiveKit jobs use separate processes. Lock a stable sibling, not the
+        # JSON file's inode, because atomic replacement changes that inode.
+        with FileLock(path.with_name(f".{path.name}.lock"), timeout=5):
+            return _upsert(path, validated, lead_id, conversation_id)
+    except (OSError, RuntimeError, Timeout):
+        return _error("Could not lock the lead data file; no successful save was reported.")
 
 
 def _upsert(

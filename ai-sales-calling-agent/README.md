@@ -1,14 +1,14 @@
 # Codenstack VoiceAI
 
-This repository currently provides a text-based sales qualification agent,
-validated lead extraction and scoring, deterministic summaries, and local JSON
-persistence. FastAPI serves health and API documentation; it does not expose a
-chat, call, or ingestion endpoint. Step 5A adds an async, session-isolated
-boundary for a future Codenstack business receptionist voice worker. LiveKit,
-Sarvam, telephony, RAG, PostgreSQL, and the frontend are not wired.
+The repository provides a synchronous sales qualification CLI and a separate
+LiveKit WebRTC receptionist worker using Sarvam. Both reuse the existing
+LangGraph dialogue and the private lead qualification, scoring, summary, and
+local JSON pipeline. FastAPI still serves only health and API documentation.
+Live voice verification is pending credentials. Telephony, RAG, PostgreSQL
+and a custom frontend are outside this release.
 
-See the [Step 5A audit and Step 5B handoff](STEP_5A.md) for compatibility and
-outstanding work.
+See the [Step 5B setup and verification notes](STEP_5B.md) and the
+[historical Step 5A audit](STEP_5A.md).
 
 ## Project structure
 
@@ -18,7 +18,7 @@ ai-sales-calling-agent/
 ├── app/
 │   ├── agent/      # Dialogue logic, system prompts, orchestration
 │   ├── tools/      # Agent-callable functions (CRM, booking, lead capture)
-│   ├── voice/      # STT, TTS and telephony adapters
+│   ├── voice/      # LiveKit worker, supported LLM bridge, config and latency
 │   ├── rag/        # Document ingestion, embeddings, retrieval
 │   ├── database/   # Engine, sessions, ORM models
 │   └── api/        # FastAPI app and route handlers
@@ -30,6 +30,7 @@ ai-sales-calling-agent/
 ├── .env.example    # Documented environment template
 ├── .gitignore
 ├── requirements.txt
+├── requirements-linux-py312.lock
 ├── README.md
 └── main.py         # Entry point
 ```
@@ -39,12 +40,10 @@ ai-sales-calling-agent/
 ```bash
 cd ai-sales-calling-agent
 
-python3.12 -m venv .venv       # use a new venv if migrating from Python 3.11
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+python3.12 -m venv .venv-voice   # use a clean environment, not the Step 5A venv
+source .venv-voice/bin/activate
 
-pip install -r requirements.txt
-
-cp .env.example .env             # then fill in your API keys
+python -m pip install -r requirements.txt
 
 python main.py
 ```
@@ -55,6 +54,22 @@ The API starts at `http://localhost:8000` (interactive docs at `/docs`).
 curl http://localhost:8000/health
 # {"status":"ok","version":"0.1.0"}
 ```
+
+### Running the voice worker
+
+Set the LiveKit, Sarvam and LLM settings in an untracked `.env` or inject them
+via your environment. Use `.env.example` as a template without overwriting
+existing local settings. Then run:
+
+```bash
+python -m app.voice.worker dev
+```
+
+In the same [LiveKit Cloud project's Agents dashboard](https://cloud.livekit.io/),
+launch the [Agent Console](https://docs.livekit.io/testing/agent-console/),
+select `codenstack-receptionist`, and start a new call with microphone access.
+The worker is explicitly dispatched by that name. Use a private test room with
+one caller. See the [live checklist](STEP_5B.md#live-verification-checklist).
 
 ### Running the agent from the terminal
 
@@ -89,15 +104,16 @@ Set `LLM_BASE_URL` (the API base, not `/chat/completions`), `LLM_MODEL`, and
 Completions. Optional settings are `LLM_TEMPERATURE`, `LLM_TIMEOUT_SECONDS`,
 and `LLM_MAX_RETRIES`. Environment values take precedence over the local
 `.env` file. FastAPI health and docs require none of these values. The
-LiveKit and Sarvam entries in [`.env.example`](.env.example) are placeholders
-for Step 5B, not active configuration.
+LiveKit and Sarvam entries in [`.env.example`](.env.example) are required for
+the voice worker, not the CLI or FastAPI. The Sarvam model IDs and default
+persona are validated against the supported Step 5B configuration.
 
 `app.agent.llm.chat` remains synchronous; `achat` uses async invocation and
 `astream_chat` exposes **internal** provider deltas. A voice adapter should
-create one `VoiceSession` per conversation, consume `stream_reply` for approved
-speech only, and call `finalize` separately for private lead processing. The
-reply is buffered and checked as a whole; this does not provide token-to-audio
-streaming.
+create one `VoiceSession` per conversation. The worker sends only checked
+`stream_reply` output to TTS and finalizes privately at the end of a call
+with a completed dialogue turn. The reply is buffered before TTS; Sarvam
+audio streams back once the approved text arrives.
 
 ## Adding knowledge
 
@@ -117,8 +133,8 @@ python -m app.rag.ingest --path ./knowledge
 pytest -q
 ```
 
-The suite under `tests/` runs fully offline - the LLM call is replaced with a
-deterministic stub, so no API key or network access is required.
+The suite under `tests/` runs fully offline, using synthetic provider results
+and local SDK sessions. No API key or network access is required.
 
 ```bash
 pytest -q
@@ -128,7 +144,8 @@ pytest -q
 ## Roadmap
 
 - [x] Wire up the agent graph and system prompts in `app/agent/`
-- [ ] Implement the streaming voice loop in `app/voice/`
+- [x] Implement the LiveKit/Sarvam worker and verify it offline
+- [ ] Verify the pipeline in a real browser/WebRTC conversation
 - [ ] Add Twilio webhooks and media-stream handling in `app/api/`
 - [ ] Build the RAG ingestion + retrieval pipeline in `app/rag/`
 - [ ] Persist transcripts and leads via `app/database/`
@@ -143,8 +160,3 @@ pytest -q
 | `401` / `invalid_api_key` | Wrong or revoked key | Re-copy `LLM_API_KEY` from `.env` |
 | `404` / `model_not_found` | Model not enabled on the gateway | Set `LLM_MODEL` to a model listed in your gateway dashboard |
 | `ImportError: No module named 'fastapi'` | Dependencies not installed | Activate the venv and run `pip install -r requirements.txt` |
-
-> `requirements.txt` pins `langchain-core==0.3.33` and `chromadb==0.5.3`
-> because `langchain 0.3.3` requires `langchain-core>=0.3.10` while `langgraph
-> 0.2.x` excludes `langchain-core` `0.3.0`-`0.3.22`, and `langchain-chroma
-> 0.1.4` excludes `chromadb` `0.5.4`/`0.5.5`.

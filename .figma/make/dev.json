@@ -1,4 +1,4 @@
 {
-  "installOn": ["ai-sales-calling-agent/requirements.txt"],
+  "installOn": ["ai-sales-calling-agent/requirements.txt", "ai-sales-calling-agent/requirements-linux-py312.lock"],
   "restartOn": ["ai-sales-calling-agent/main.py"]
 }
