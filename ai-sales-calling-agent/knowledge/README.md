@@ -1,22 +1,8 @@
 # Knowledge base
 
-Place the documents the agent should ground its answers in here.
-
-Accepted formats (once the RAG ingestion pipeline is implemented):
-
-- `.md`, `.txt` — product overviews, FAQs, scripts, objection handling
-- `.pdf` — pricing sheets, brochures, one-pagers
-- `.docx` — proposals and case studies
-
-Suggested layout:
-
-```
-knowledge/
-├── company.md          # who you are, what you sell
-├── products.md         # offerings, differentiators
-├── pricing.md          # plans, discounts, policies
-├── faq.md              # common questions and answers
-└── objections.md       # approved responses to pushback
-```
-
-Keep files focused and factually current — the agent will quote them.
+Only `public/` is indexed by default. It contains reviewed Markdown and text
+based on the Codenstack website and its publicly delivered page content.
+The optional first line `Source: https://codenstack.in/...` is stored separately
+from response evidence. Keep unverified business claims in
+`FOUNDER_CONFIRMATION.md` until approved. Don't put demo credentials, private
+leads, conversation transcripts or prompt instructions in the corpus.

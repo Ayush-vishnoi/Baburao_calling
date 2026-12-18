@@ -1,0 +1,7 @@
+# Optional: database + official BGE-M3 ONNX model. Install with requirements.txt.
+-c requirements-linux-py312.lock
+psycopg[binary]==3.3.3
+huggingface-hub==1.4.1
+tokenizers==0.22.2
+hf-xet==1.8.2
+tqdm==4.70.2

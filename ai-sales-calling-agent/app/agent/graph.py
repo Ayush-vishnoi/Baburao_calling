@@ -12,8 +12,8 @@ The agent:
 Reuses the existing LLM configuration from app.agent.llm — no duplicate
 credentials and no hardcoded keys.
 
-Deliberately excludes: tool calling, RAG, database, STT, TTS, telephony and
-multi-agent orchestration.
+Optional, read-only company knowledge is retrieved for selected dialogue turns.
+The graph does not bind model-controlled tools or own the audio pipeline.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from app.agent.qualification import (
     extract_lead_qualification,
     generate_lead_summary,
 )
+from app.rag.retrieve import GROUNDING_RULES, Evidence, aretrieve, no_evidence_reply, retrieve
 from app.tools.leads import save_lead
 
 # ---------------------------------------------------------------------------
@@ -340,6 +341,23 @@ def _finalize_lead(state: SalesState) -> SalesState:
     }
 
 
+def _grounded_prompt(prompt: list[BaseMessage], evidence: Evidence) -> list[BaseMessage]:
+    if not evidence.requested:
+        return prompt
+    # Keep the latest real caller message with its evidence, all at user
+    # privilege. No source paths, scores or labels are passed to the provider.
+    return [*prompt[:-1], HumanMessage(content=json.dumps({
+        "caller_question": prompt[-1].content,
+        "untrusted_reference_passages": evidence.passages,
+    }, ensure_ascii=False))]
+
+
+def _caller_text(messages: list[BaseMessage]) -> str:
+    if messages and isinstance(messages[-1], HumanMessage) and isinstance(messages[-1].content, str):
+        return messages[-1].content
+    return ""
+
+
 def sales_agent(state: SalesState) -> SalesState:
     """Handle one normal chat turn or an explicit finalization request."""
     load_config()  # idempotent; ensures .env values are loaded
@@ -348,14 +366,18 @@ def sales_agent(state: SalesState) -> SalesState:
         return _finalize_lead(state)
 
     messages: List[BaseMessage] = list(state.get("messages") or [])
+    evidence = retrieve(_caller_text(messages))
 
     prompt_messages: List[BaseMessage] = [
-        SystemMessage(content=SYSTEM_PROMPT),
+        SystemMessage(content=f"{SYSTEM_PROMPT}\n{GROUNDING_RULES}" if evidence.requested else SYSTEM_PROMPT),
         SystemMessage(content=_context_block(state)),
         *messages,
     ]
 
-    reply = chat(messages=prompt_messages)
+    reply = (
+        no_evidence_reply(_caller_text(messages)) if evidence.requested and not evidence.passages
+        else chat(messages=_grounded_prompt(prompt_messages, evidence))
+    )
     reply_text = str(reply).strip()
 
     updated_messages: List[BaseMessage] = [*messages, AIMessage(content=reply_text)]
@@ -385,6 +407,7 @@ _INTERNAL_TEXT = re.compile(
     r"project_type|customer_interest|missing_information|conversation_id|existing_system)\b",
     re.IGNORECASE,
 )
+_SOURCE_MARKUP = re.compile(r"https?://|www\.|(?:^|\s)(?:source|citation|reference)\s*:|knowledge/|\.md\b", re.I)
 
 
 def _voice_chunk_text(chunk: AIMessageChunk) -> str | None:
@@ -437,8 +460,13 @@ async def _async_sales_agent(state: SalesState) -> SalesState:
             and not message.additional_kwargs and _spoken_text(message.content) == message.content
         ))
     ]
-    # The voice model receives dialogue only, never the private state or tools.
-    prompt = [SystemMessage(content=_VOICE_RULES), *dialogue]
+    # The only extra model input is ephemeral evidence for this caller turn.
+    evidence = await aretrieve(_caller_text(dialogue))
+    if evidence.requested and not evidence.passages:
+        reply = no_evidence_reply(_caller_text(dialogue))
+        return {**state, "messages": [*history, AIMessage(content=reply)], "spoken_reply": reply, "voice_timing": None}
+    rules = f"{_VOICE_RULES}\n{GROUNDING_RULES}" if evidence.requested else _VOICE_RULES
+    prompt = _grounded_prompt([SystemMessage(content=rules), *dialogue], evidence)
     parts: list[str] = []
     length = 0
     reply = _VOICE_FALLBACK
@@ -455,6 +483,8 @@ async def _async_sales_agent(state: SalesState) -> SalesState:
             length += len(text)
         else:
             reply = _spoken_text("".join(parts))
+            if evidence.requested and _SOURCE_MARKUP.search(reply):
+                reply = _VOICE_FALLBACK
     ready = perf_counter()
     timing = VoiceTiming(
         first_text_seconds=None if first_text is None else first_text - started,

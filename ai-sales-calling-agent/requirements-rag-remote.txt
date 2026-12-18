@@ -1,0 +1,3 @@
+# Remote embeddings do not need a local model download.
+-c requirements-linux-py312.lock
+psycopg[binary]==3.3.3

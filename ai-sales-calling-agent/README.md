@@ -117,15 +117,11 @@ audio streams back once the approved text arrives.
 
 ## Adding knowledge
 
-Drop product docs, pricing sheets or FAQs into `knowledge/`, then run the
-ingestion job to (re)build the vector index:
-
-```bash
-python -m app.rag.ingest --path ./knowledge
-```
-
-> The ingestion module is a placeholder in this scaffold — implement
-> `app/rag/ingest.py` to wire it to your chosen vector store.
+The optional [Step 6 knowledge base](STEP_6.md) uses reviewed public documents
+in `knowledge/public/`, 1024-dimensional multilingual embeddings, and a
+private Supabase pgvector schema. Ingestion is a separate operator command;
+the LiveKit worker retrieves selectively and retains the existing qualification
+flow. RAG is off by default, and FastAPI and JSON lead persistence are unchanged.
 
 ## Testing
 
@@ -147,7 +143,7 @@ pytest -q
 - [x] Implement the LiveKit/Sarvam worker and verify it offline
 - [ ] Verify the pipeline in a real browser/WebRTC conversation
 - [ ] Add Twilio webhooks and media-stream handling in `app/api/`
-- [ ] Build the RAG ingestion + retrieval pipeline in `app/rag/`
+- [x] Build optional RAG ingestion and retrieval in `app/rag/`
 - [ ] Persist transcripts and leads via `app/database/`
 - [ ] Add tools: CRM lookup, calendar booking, call summary
 

@@ -13,7 +13,8 @@ from livekit.agents.types import APIConnectOptions
 from livekit.agents.voice.agent_session import SessionConnectOptions
 from livekit.plugins import sarvam, silero
 
-from app.agent.llm import LLMConfigError
+from app.agent.llm import LLMConfigError, load_config
+from app.rag.retrieve import prewarm as prewarm_knowledge
 from app.voice.config import AGENT_NAME, VoiceConfigError, VoiceSettings, read_voice_settings
 from app.voice.latency import log_conversation_item
 from app.voice.receptionist import GREETING, Receptionist
@@ -23,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
+    load_config()
+    prewarm_knowledge()
 
 
 def make_stt(settings: VoiceSettings) -> sarvam.STT:
@@ -135,7 +138,9 @@ def build_server(settings: VoiceSettings | None = None) -> AgentServer:
         "api_key": settings.livekit_api_key,
         "api_secret": settings.livekit_api_secret,
     }
-    server = AgentServer(setup_fnc=prewarm, shutdown_process_timeout=40, **credentials)
+    server = AgentServer(
+        setup_fnc=prewarm, initialize_process_timeout=45, shutdown_process_timeout=40, **credentials,
+    )
     server.rtc_session(agent_name=AGENT_NAME)(run_room)
     return server
 
